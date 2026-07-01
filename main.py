@@ -20,7 +20,7 @@ GRAPH_COLOR = (220, 40, 40)
 GHOST_COLOR = (220, 40, 40, 76) 
 CRASH_COLOR = (40, 200, 80)
 UI_BG = (240, 240, 245)
-UI_WIN_BG = (240, 240, 245, 230) # Полупрозрачный фон для окна победы
+UI_WIN_BG = (240, 240, 245, 230)
 
 MATH_ENV = {
     "sin": math.sin, "cos": math.cos, "tan": math.tan,
@@ -148,13 +148,11 @@ class AdvancedTextBox:
         prefix_surf = math_font_bold.render(self.prefix, True, (20, 20, 20))
         text_surf = math_font.render(self.text if self.text else "?", True, TEXT_COLOR if self.text else (180,180,180))
         
-        # Динамическое расширение ширины с учетом минимальной
         content_width = prefix_surf.get_width() + text_surf.get_width()
         self.rect.width = max(self.min_width, content_width + 40)
         
         pygame.draw.rect(surface, (255, 255, 255), self.rect, border_radius=8)
         border_color = (100, 100, 200) if self.active else (180, 180, 190)
-        
         border_width = 3 if self.active else 2
         pygame.draw.rect(surface, border_color, self.rect, width=border_width, border_radius=8)
         
@@ -212,44 +210,67 @@ class SegmentObstacle(Obstacle):
 class LevelManager:
     @staticmethod
     def generate_tunnel(func_str, turret_pos, x_dir, x_min, x_max, step, gap, obs_radius, c_obs):
-        """Процедурная генерация препятствий, огибающих решение (для туториалов)"""
         obstacles = []
         MATH_ENV['x'] = 0
         try: y0 = eval(func_str, {"__builtins__": {}}, MATH_ENV)
         except Exception: return []
         
+        # 1. Предрасчет точек идеального пути (для зачистки каши из кругов)
+        path_points = []
+        px = 0
+        while px <= x_max + 5:
+            local_x = px * x_dir
+            MATH_ENV['x'] = local_x
+            try:
+                y = eval(func_str, {"__builtins__": {}}, MATH_ENV)
+                global_y = turret_pos[1] + (y - y0)
+                global_x = turret_pos[0] + local_x
+                path_points.append((global_x, global_y))
+            except Exception: pass
+            px += 0.5
+            
+        # 2. Генерация препятствий с проверкой на пересечение
         x = x_min
         while x <= x_max:
             local_x = x * x_dir
             MATH_ENV['x'] = local_x
-            y = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-            global_y = turret_pos[1] + (y - y0)
-            global_x = turret_pos[0] + local_x
-            
-            # Вектор нормали
-            MATH_ENV['x'] = local_x + 0.01 * x_dir
-            y_plus = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-            dy = y_plus - y
-            dx = 0.01 * x_dir
-            
-            l = math.hypot(dx, dy)
-            if l == 0: l = 1
-            nx, ny = -dy/l, dx/l
-            
-            cx1, cy1 = global_x + nx * gap, global_y + ny * gap
-            cx2, cy2 = global_x - nx * gap, global_y - ny * gap
-            
-            obstacles.append(CircleObstacle(cx1, cy1, obs_radius, c_obs, False))
-            obstacles.append(CircleObstacle(cx2, cy2, obs_radius, c_obs, False))
+            try:
+                y = eval(func_str, {"__builtins__": {}}, MATH_ENV)
+                global_y = turret_pos[1] + (y - y0)
+                global_x = turret_pos[0] + local_x
+                
+                MATH_ENV['x'] = local_x + 0.01 * x_dir
+                y_plus = eval(func_str, {"__builtins__": {}}, MATH_ENV)
+                dy = y_plus - y
+                dx = 0.01 * x_dir
+                
+                l = math.hypot(dx, dy)
+                if l == 0: l = 1
+                nx, ny = -dy/l, dx/l
+                
+                cx1, cy1 = global_x + nx * gap, global_y + ny * gap
+                cx2, cy2 = global_x - nx * gap, global_y - ny * gap
+                
+                # Умный фильтр: удаляет препятствия, если они слишком близко к ЛЮБОЙ точке пути или турели
+                def is_valid(cx, cy):
+                    if math.hypot(cx - turret_pos[0], cy - turret_pos[1]) < obs_radius + 2.0:
+                        return False
+                    for p_x, p_y in path_points:
+                        # gap - 0.2 дает небольшой допуск, гарантируя что туннель не будет уже чем gap
+                        if math.hypot(cx - p_x, cy - p_y) < gap - 0.2:
+                            return False
+                    return True
+
+                if is_valid(cx1, cy1):
+                    obstacles.append(CircleObstacle(cx1, cy1, obs_radius, c_obs, False))
+                if is_valid(cx2, cy2):
+                    obstacles.append(CircleObstacle(cx2, cy2, obs_radius, c_obs, False))
+            except Exception: pass
             x += step
         return obstacles
 
     @staticmethod
     def get_tutorial_level(level_num):
-        """Генерация уровней туториала на основе математических шаблонов.
-        Ввиду автоматического сдвига графика к турели, свободная константа (C) не имеет смысла.
-        Вместо этого используются множители (A) и сдвиги по X (B).
-        """
         c_blue = (50, 80, 180)
         cfg = {
             'type': 'tutorial', 'turret_pos': (-25, -10), 'x_dir': 1,
@@ -265,63 +286,100 @@ class LevelManager:
             global_y = cfg['turret_pos'][1] + (y_tgt - y0)
             cfg['targets'] = [{'pos': (global_x, global_y), 'radius': 1.5, 'hit': False}]
 
-        if level_num == 1: # Линейная
+        if level_num == 1:
             cfg['display_template'] = "A*x"
             cfg['eval_template'] = "({A})*x"
             cfg['params'] = ['A']
             func = "0.5*x"
             place_target(func, 30)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 5, 3.0, 2.0, c_blue)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 3.5, 1.5, c_blue)
             
-        elif level_num == 2: # Квадратичная
+        elif level_num == 2:
             cfg['turret_pos'] = (-20, 0)
-            cfg['display_template'] = "A*(x + B)**2"
+            cfg['display_template'] = "A*(x + B)^2"
             cfg['eval_template'] = "({A})*(x + ({B}))**2"
             cfg['params'] = ['A', 'B']
             func = "-0.01*(x - 20)**2"
             place_target(func, 35)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 4, 3.5, 2.0, c_blue)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.0, 1.5, c_blue)
             
-        elif level_num == 3: # Синусоида
+        elif level_num == 3:
             cfg['turret_pos'] = (-25, 0)
             cfg['display_template'] = "A*sin(B*x)"
             cfg['eval_template'] = "({A})*sin(({B})*x)"
             cfg['params'] = ['A', 'B']
             func = "8*sin(0.2*x)"
-            place_target(func, 20)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 3, 3.5, 1.8, c_blue)
+            place_target(func, 40)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 3.8, 1.5, c_blue)
             
-        elif level_num == 4: # Модуль (Галочка)
+        elif level_num == 4:
+            cfg['turret_pos'] = (-20, -10)
             cfg['display_template'] = "A*abs(x + B)"
             cfg['eval_template'] = "({A})*abs(x + ({B}))"
             cfg['params'] = ['A', 'B']
             func = "-1*abs(x - 20)"
-            place_target(func, 30)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 4, 3.5, 2.0, c_blue)
+            place_target(func, 40) 
+            # Увеличенный gap позволяет безопасно пройти "острие" галочки
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.5, 1.5, c_blue)
             
-        elif level_num == 5: # Экспонента
+        elif level_num == 5:
             cfg['turret_pos'] = (-25, -12)
-            cfg['display_template'] = "A*e**(B*x)"
+            cfg['display_template'] = "A*e^(B*x)"
             cfg['eval_template'] = "({A})*e**(({B})*x)"
             cfg['params'] = ['A', 'B']
-            func = "1*e**(0.12*x)"
+            func = "0.5*e**(0.1*x)"
             place_target(func, 35)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 4, 4.0, 2.0, c_blue)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 1.5, 4.0, 1.5, c_blue)
             
-        elif level_num == 6: # Кубическая
+        elif level_num == 6:
             cfg['turret_pos'] = (-25, 0)
-            cfg['display_template'] = "A*(x + B)**3"
+            cfg['display_template'] = "A*(x + B)^3"
             cfg['eval_template'] = "({A})*(x + ({B}))**3"
             cfg['params'] = ['A', 'B']
-            func = "0.005*(x - 20)**3"
+            func = "0.001*(x - 20)**3"
             place_target(func, 40)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 4, 4.0, 2.0, c_blue)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.0, 1.5, c_blue)
+            
+        elif level_num == 7:
+            cfg['turret_pos'] = (-25, -10)
+            cfg['display_template'] = "A*sqrt(x + B)"
+            cfg['eval_template'] = "({A})*sqrt(x + ({B}))"
+            cfg['params'] = ['A', 'B']
+            func = "4*sqrt(x)"
+            place_target(func, 40)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 2, 45, 1.5, 3.5, 1.5, c_blue)
+
+        elif level_num == 8:
+            cfg['turret_pos'] = (-25, -5)
+            cfg['display_template'] = "A*x + B*sin(C*x)"
+            cfg['eval_template'] = "({A})*x + ({B})*sin(({C})*x)"
+            cfg['params'] = ['A', 'B', 'C']
+            func = "0.2*x + 3*sin(0.3*x)" # Частота понижена для комфортного прохождения
+            place_target(func, 45)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 4.2, 1.5, c_blue)
+
+        elif level_num == 9:
+            cfg['turret_pos'] = (-25, -10)
+            cfg['display_template'] = "A*abs(x + B) + C*x"
+            cfg['eval_template'] = "({A})*abs(x + ({B})) + ({C})*x"
+            cfg['params'] = ['A', 'B', 'C']
+            func = "-0.5*abs(x - 20) + 0.3*x"
+            place_target(func, 45)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.2, 1.5, c_blue)
+
+        elif level_num == 10:
+            cfg['turret_pos'] = (-25, 0)
+            cfg['display_template'] = "A*sin(B*x)*e^(C*x)"
+            cfg['eval_template'] = "({A})*sin(({B})*x)*e**(({C})*x)"
+            cfg['params'] = ['A', 'B', 'C']
+            func = "3*sin(0.25*x)*e**(0.03*x)" # Сглажено, чтобы нормали не сходили с ума
+            place_target(func, 45)
+            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 4.5, 1.5, c_blue)
             
         return cfg
 
     @staticmethod
     def get_standard_level(level_num):
-        """Обычные хардкорные уровни"""
         c_black = (40, 40, 40) 
         c_blue = (50, 80, 180)
         
@@ -442,7 +500,6 @@ class Game:
         self.cam_y = max(-limit_y, min(limit_y, self.cam_y))
 
     def setup_menus(self):
-        # --- Главное меню ---
         center_x = WIDTH // 2 - 200
         self.main_menu_btns = [
             Button(center_x, 300, 400, 60, "Туториал", "TUTORIAL_MENU"),
@@ -451,7 +508,6 @@ class Game:
         ]
         self.slider = Slider(WIDTH//2 - 200, 600, 400)
         
-        # --- Сетки выбора уровней ---
         def create_grid(cols, count, start_y, action_prefix):
             btns = []
             btn_size = 90
@@ -466,13 +522,12 @@ class Game:
                 by = start_y + row * (btn_size + spacing)
                 btns.append(Button(bx, by, btn_size, btn_size, str(i+1), action_prefix, i+1))
             
-            # Кнопка назад центрируется внизу сетки
             rows = math.ceil(count / cols)
             back_y = start_y + rows * (btn_size + spacing) + 30
             btns.append(Button(WIDTH // 2 - 150, back_y, 300, 50, "Назад", "MAIN_MENU"))
             return btns
             
-        self.tutorial_menu_btns = create_grid(3, 6, 250, "LOAD_TUTORIAL")
+        self.tutorial_menu_btns = create_grid(5, 10, 250, "LOAD_TUTORIAL")
         self.levels_menu_btns = create_grid(3, 6, 250, "LOAD_STANDARD")
 
     def load_level(self, level_num, is_tutorial):
@@ -491,20 +546,14 @@ class Game:
         self.string_targets = cfg['string_targets']
         self.obstacles = cfg['obstacles']
         
-        # UI Ввода
         self.textboxes = []
         if is_tutorial:
             self.display_template = cfg['display_template']
             self.eval_template = cfg['eval_template']
             self.params = cfg['params']
-            
             tb_width = 150
-            spacing = 20
-            total_width = len(self.params) * tb_width + (len(self.params) - 1) * spacing
-            start_x = WIDTH // 2 - total_width // 2
-            
             for i, p in enumerate(self.params):
-                tb = AdvancedTextBox(start_x + i * (tb_width + spacing), HEIGHT - 90, tb_width, 60, prefix=f"{p} = ", active=(i==0))
+                tb = AdvancedTextBox(0, HEIGHT - 90, tb_width, 60, prefix=f"{p} = ", active=(i==0))
                 self.textboxes.append(tb)
         else:
             self.textboxes = [AdvancedTextBox(WIDTH // 2 - 250, HEIGHT - 90, 500, 60, prefix="y = ", active=True)]
@@ -514,7 +563,6 @@ class Game:
         self.btn_dir = Button(WIDTH - 240, HEIGHT - 85, 220, 50, "Направление: X \u2192", "TOGGLE_DIR")
         if self.x_dir == -1: self.btn_dir.text = "Направление: \u2190 X"
         
-        # Формирование кнопок экрана победы
         if not self.is_tutorial:
             self.popup_rect = pygame.Rect(WIDTH - 380, 20, 360, 290)
             self.btn_restart = Button(WIDTH - 360, 190, 150, 40, "Заново", "RESTART")
@@ -1053,10 +1101,9 @@ class Game:
 
                 if self.game_status != "WIN_POPUP":
                     if self.is_tutorial:
-                        template_surf = title_font.render(self.display_template, True, TEXT_COLOR)
+                        template_surf = title_font.render("y = " + self.display_template, True, TEXT_COLOR)
                         self.screen.blit(template_surf, template_surf.get_rect(center=(WIDTH//2, HEIGHT - 150)))
                         
-                        # Динамическое позиционирование плейсхолдеров
                         spacing = 20
                         total_width = sum(tb.rect.width for tb in self.textboxes) + spacing * (len(self.textboxes) - 1)
                         current_x = WIDTH // 2 - total_width // 2
@@ -1066,7 +1113,6 @@ class Game:
                             tb.draw(self.screen, dt)
                             current_x += tb.rect.width + spacing
                     else:
-                        # Динамическое центрирование одиночного плейсхолдера
                         self.textboxes[0].rect.x = WIDTH // 2 - self.textboxes[0].rect.width // 2
                         self.textboxes[0].draw(self.screen, dt)
 
