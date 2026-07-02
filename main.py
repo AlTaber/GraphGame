@@ -1,474 +1,12 @@
 import pygame
 import sys
 import math
+import random
+from config import *
+from ui import Button, Slider, MenuTextBox, AdvancedTextBox
+from obstacles import CircleObstacle, SegmentObstacle
+from levels import LevelManager
 
-# ==========================================
-# MODULE 1: CONFIG & SETUP
-# ==========================================
-WIDTH, HEIGHT = 1600, 900
-FPS = 120
-PPU_BASE = 25  
-MAP_W, MAP_H = 32, 18 
-
-BG_COLOR = (250, 250, 250)
-GRID_COLOR = (230, 230, 235)
-AXIS_COLOR = (150, 150, 160)
-TEXT_COLOR = (40, 40, 40)
-BLUE_TURRET = (50, 100, 200)
-RED_TARGET = (220, 50, 50)
-GRAPH_COLOR = (220, 40, 40)
-GHOST_COLOR = (220, 40, 40, 76) 
-CRASH_COLOR = (40, 200, 80)
-UI_BG = (240, 240, 245)
-UI_WIN_BG = (240, 240, 245, 230)
-
-MATH_ENV = {
-    "sin": math.sin, "cos": math.cos, "tan": math.tan,
-    "sqrt": math.sqrt, "abs": abs, "pi": math.pi, "e": math.e
-}
-
-pygame.init()
-title_font = pygame.font.SysFont("segoeui", 72, bold=True)
-btn_font = pygame.font.SysFont("segoeui", 26)
-ui_font = pygame.font.SysFont("segoeui", 22)
-axis_font = pygame.font.SysFont("segoeui", 16)
-math_font = pygame.font.SysFont("consolas", 32)
-math_font_bold = pygame.font.SysFont("consolas", 32, bold=True)
-
-
-# ==========================================
-# MODULE 2: UI COMPONENTS
-# ==========================================
-class Button:
-    def __init__(self, x, y, width, height, text, action, param=None):
-        self.rect = pygame.Rect(x, y, width, height)
-        self.text = text
-        self.action = action
-        self.param = param
-        self.is_hovered = False
-
-    def draw(self, surface):
-        color = (220, 220, 230) if self.is_hovered else UI_BG
-        pygame.draw.rect(surface, color, self.rect, border_radius=8)
-        pygame.draw.rect(surface, (180, 180, 190), self.rect, width=2, border_radius=8)
-        text_surf = btn_font.render(self.text, True, TEXT_COLOR)
-        surface.blit(text_surf, text_surf.get_rect(center=self.rect.center))
-
-    def update(self, mouse_pos): 
-        self.is_hovered = self.rect.collidepoint(mouse_pos)
-
-class Slider:
-    def __init__(self, x, y, width):
-        self.rect = pygame.Rect(x, y, width, 20)
-        self.values = [0.1, 0.01, 0.001]
-        self.index = 0
-        self.dragging = False
-        
-    def get_value(self): return self.values[self.index]
-        
-    def handle_event(self, event):
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            if self.rect.collidepoint(event.pos):
-                self.dragging = True
-                self.update_index(event.pos[0])
-        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1: 
-            self.dragging = False
-        elif event.type == pygame.MOUSEMOTION and self.dragging: 
-            self.update_index(event.pos[0])
-
-    def update_index(self, mouse_x):
-        rel_x = max(0, min(mouse_x - self.rect.x, self.rect.width))
-        ratio = rel_x / self.rect.width
-        if ratio < 0.25: self.index = 0
-        elif ratio < 0.75: self.index = 1
-        else: self.index = 2
-
-    def draw(self, surface):
-        pygame.draw.rect(surface, (200, 200, 205), self.rect, border_radius=10)
-        step_width = self.rect.width / 2
-        handle_x = self.rect.x + (self.index * step_width)
-        pygame.draw.circle(surface, (100, 100, 200), (int(handle_x), self.rect.centery), 15)
-        val_text = ui_font.render(f"Дискретизация: {self.get_value()}", True, TEXT_COLOR)
-        surface.blit(val_text, (self.rect.centerx - val_text.get_width()//2, self.rect.y - 35))
-        if self.index == 2:
-            warn_text = axis_font.render("Внимание: возможны задержки при просчете", True, (200, 100, 50))
-            surface.blit(warn_text, (self.rect.centerx - warn_text.get_width()//2, self.rect.y + 25))
-
-class AdvancedTextBox:
-    def __init__(self, x, y, min_width, height, prefix="y = ", active=False):
-        self.rect = pygame.Rect(x, y, min_width, height)
-        self.min_width = min_width
-        self.prefix = prefix
-        self.text = ""
-        self.active = active
-        self.cursor_idx = 0
-        self.cursor_timer = 0
-        self.cursor_visible = True
-        self.limit = 25
-
-    def handle_event(self, event):
-        if not self.active: return
-        if event.type == pygame.KEYDOWN:
-            mods = pygame.key.get_mods()
-            if mods & pygame.KMOD_CTRL:
-                if event.key == pygame.K_c: 
-                    pygame.scrap.put_text(self.text)
-                elif event.key == pygame.K_v:
-                    clip_text = pygame.scrap.get_text()
-                    if clip_text:
-                        clip_text = clip_text.strip('\x00\r\n')
-                        to_insert = clip_text[:self.limit - len(self.text)]
-                        self.text = self.text[:self.cursor_idx] + to_insert + self.text[self.cursor_idx:]
-                        self.cursor_idx += len(to_insert)
-                return
-            if event.key == pygame.K_LEFT:
-                self.cursor_idx = max(0, self.cursor_idx - 1)
-                self.cursor_visible = True
-            elif event.key == pygame.K_RIGHT:
-                self.cursor_idx = min(len(self.text), self.cursor_idx + 1)
-                self.cursor_visible = True
-            elif event.key == pygame.K_BACKSPACE:
-                if self.cursor_idx > 0:
-                    self.text = self.text[:self.cursor_idx-1] + self.text[self.cursor_idx:]
-                    self.cursor_idx -= 1
-            elif event.key == pygame.K_DELETE:
-                if self.cursor_idx < len(self.text):
-                    self.text = self.text[:self.cursor_idx] + self.text[self.cursor_idx+1:]
-            elif event.key != pygame.K_RETURN and event.key != pygame.K_TAB and event.unicode:
-                if len(self.text) < self.limit:
-                    self.text = self.text[:self.cursor_idx] + event.unicode + self.text[self.cursor_idx:]
-                    self.cursor_idx += 1
-
-    def draw(self, surface, dt):
-        self.cursor_timer += dt
-        if self.cursor_timer >= 500:
-            self.cursor_visible = not self.cursor_visible
-            self.cursor_timer = 0
-            
-        prefix_surf = math_font_bold.render(self.prefix, True, (20, 20, 20))
-        text_surf = math_font.render(self.text if self.text else "?", True, TEXT_COLOR if self.text else (180,180,180))
-        
-        content_width = prefix_surf.get_width() + text_surf.get_width()
-        self.rect.width = max(self.min_width, content_width + 40)
-        
-        pygame.draw.rect(surface, (255, 255, 255), self.rect, border_radius=8)
-        border_color = (100, 100, 200) if self.active else (180, 180, 190)
-        border_width = 3 if self.active else 2
-        pygame.draw.rect(surface, border_color, self.rect, width=border_width, border_radius=8)
-        
-        start_x = self.rect.x + 15
-        surface.blit(prefix_surf, (start_x, self.rect.y + 15))
-        surface.blit(text_surf, (start_x + prefix_surf.get_width(), self.rect.y + 15))
-        
-        if self.active and self.cursor_visible:
-            text_before_cursor = self.text[:self.cursor_idx]
-            cursor_offset = math_font.render(text_before_cursor, True, (0,0,0)).get_width()
-            cursor_x = start_x + prefix_surf.get_width() + cursor_offset
-            pygame.draw.line(surface, TEXT_COLOR, (cursor_x, self.rect.y + 12), (cursor_x, self.rect.y + 45), 2)
-
-
-# ==========================================
-# MODULE 3: LEVEL ENTITIES (OBSTACLES)
-# ==========================================
-class Obstacle:
-    def __init__(self, color, destructible):
-        self.color = color; self.destructible = destructible; self.holes = []
-    def add_hole(self, x, y, r=0.5):
-        if self.destructible: self.holes.append((x, y, r))
-    def in_hole(self, x, y):
-        for hx, hy, hr in self.holes:
-            if (x - hx)**2 + (y - hy)**2 <= hr**2: return True
-        return False
-    def collide(self, x, y): return False
-
-class CircleObstacle(Obstacle):
-    def __init__(self, cx, cy, r, color, destructible):
-        super().__init__(color, destructible)
-        self.cx, self.cy, self.r = cx, cy, r
-    def collide(self, x, y):
-        if (x - self.cx)**2 + (y - self.cy)**2 <= self.r**2: return not self.in_hole(x, y)
-        return False
-
-class SegmentObstacle(Obstacle):
-    def __init__(self, x1, y1, x2, y2, thickness, color, destructible):
-        super().__init__(color, destructible)
-        self.x1, self.y1, self.x2, self.y2 = x1, y1, x2, y2; self.thickness = thickness
-    def collide(self, x, y):
-        l2 = (self.x2 - self.x1)**2 + (self.y2 - self.y1)**2
-        if l2 == 0: dist = math.hypot(x - self.x1, y - self.y1)
-        else:
-            t = max(0, min(1, ((x - self.x1)*(self.x2 - self.x1) + (y - self.y1)*(self.y2 - self.y1)) / l2))
-            px, py = self.x1 + t*(self.x2 - self.x1), self.y1 + t*(self.y2 - self.y1)
-            dist = math.hypot(x - px, y - py)
-        if dist <= self.thickness / 2: return not self.in_hole(x, y)
-        return False
-
-
-# ==========================================
-# MODULE 4: LEVEL MANAGER
-# ==========================================
-class LevelManager:
-    @staticmethod
-    def generate_tunnel(func_str, turret_pos, x_dir, x_min, x_max, step, gap, obs_radius, c_obs):
-        obstacles = []
-        MATH_ENV['x'] = 0
-        try: y0 = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-        except Exception: return []
-        
-        # 1. Предрасчет точек идеального пути (для зачистки каши из кругов)
-        path_points = []
-        px = 0
-        while px <= x_max + 5:
-            local_x = px * x_dir
-            MATH_ENV['x'] = local_x
-            try:
-                y = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-                global_y = turret_pos[1] + (y - y0)
-                global_x = turret_pos[0] + local_x
-                path_points.append((global_x, global_y))
-            except Exception: pass
-            px += 0.5
-            
-        # 2. Генерация препятствий с проверкой на пересечение
-        x = x_min
-        while x <= x_max:
-            local_x = x * x_dir
-            MATH_ENV['x'] = local_x
-            try:
-                y = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-                global_y = turret_pos[1] + (y - y0)
-                global_x = turret_pos[0] + local_x
-                
-                MATH_ENV['x'] = local_x + 0.01 * x_dir
-                y_plus = eval(func_str, {"__builtins__": {}}, MATH_ENV)
-                dy = y_plus - y
-                dx = 0.01 * x_dir
-                
-                l = math.hypot(dx, dy)
-                if l == 0: l = 1
-                nx, ny = -dy/l, dx/l
-                
-                cx1, cy1 = global_x + nx * gap, global_y + ny * gap
-                cx2, cy2 = global_x - nx * gap, global_y - ny * gap
-                
-                # Умный фильтр: удаляет препятствия, если они слишком близко к ЛЮБОЙ точке пути или турели
-                def is_valid(cx, cy):
-                    if math.hypot(cx - turret_pos[0], cy - turret_pos[1]) < obs_radius + 2.0:
-                        return False
-                    for p_x, p_y in path_points:
-                        # gap - 0.2 дает небольшой допуск, гарантируя что туннель не будет уже чем gap
-                        if math.hypot(cx - p_x, cy - p_y) < gap - 0.2:
-                            return False
-                    return True
-
-                if is_valid(cx1, cy1):
-                    obstacles.append(CircleObstacle(cx1, cy1, obs_radius, c_obs, False))
-                if is_valid(cx2, cy2):
-                    obstacles.append(CircleObstacle(cx2, cy2, obs_radius, c_obs, False))
-            except Exception: pass
-            x += step
-        return obstacles
-
-    @staticmethod
-    def get_tutorial_level(level_num):
-        c_blue = (50, 80, 180)
-        cfg = {
-            'type': 'tutorial', 'turret_pos': (-25, -10), 'x_dir': 1,
-            'max_angle': None, 'string_targets': [], 'targets': []
-        }
-        
-        def place_target(func, x_local_dist):
-            MATH_ENV['x'] = 0
-            y0 = eval(func, {"__builtins__": {}}, MATH_ENV)
-            MATH_ENV['x'] = x_local_dist * cfg['x_dir']
-            y_tgt = eval(func, {"__builtins__": {}}, MATH_ENV)
-            global_x = cfg['turret_pos'][0] + (x_local_dist * cfg['x_dir'])
-            global_y = cfg['turret_pos'][1] + (y_tgt - y0)
-            cfg['targets'] = [{'pos': (global_x, global_y), 'radius': 1.5, 'hit': False}]
-
-        if level_num == 1:
-            cfg['display_template'] = "A*x"
-            cfg['eval_template'] = "({A})*x"
-            cfg['params'] = ['A']
-            func = "0.5*x"
-            place_target(func, 30)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 3.5, 1.5, c_blue)
-            
-        elif level_num == 2:
-            cfg['turret_pos'] = (-20, 0)
-            cfg['display_template'] = "A*(x + B)^2"
-            cfg['eval_template'] = "({A})*(x + ({B}))**2"
-            cfg['params'] = ['A', 'B']
-            func = "-0.01*(x - 20)**2"
-            place_target(func, 35)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.0, 1.5, c_blue)
-            
-        elif level_num == 3:
-            cfg['turret_pos'] = (-25, 0)
-            cfg['display_template'] = "A*sin(B*x)"
-            cfg['eval_template'] = "({A})*sin(({B})*x)"
-            cfg['params'] = ['A', 'B']
-            func = "8*sin(0.2*x)"
-            place_target(func, 40)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 3.8, 1.5, c_blue)
-            
-        elif level_num == 4:
-            cfg['turret_pos'] = (-20, -10)
-            cfg['display_template'] = "A*abs(x + B)"
-            cfg['eval_template'] = "({A})*abs(x + ({B}))"
-            cfg['params'] = ['A', 'B']
-            func = "-1*abs(x - 20)"
-            place_target(func, 40) 
-            # Увеличенный gap позволяет безопасно пройти "острие" галочки
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.5, 1.5, c_blue)
-            
-        elif level_num == 5:
-            cfg['turret_pos'] = (-25, -12)
-            cfg['display_template'] = "A*e^(B*x)"
-            cfg['eval_template'] = "({A})*e**(({B})*x)"
-            cfg['params'] = ['A', 'B']
-            func = "0.5*e**(0.1*x)"
-            place_target(func, 35)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 40, 1.5, 4.0, 1.5, c_blue)
-            
-        elif level_num == 6:
-            cfg['turret_pos'] = (-25, 0)
-            cfg['display_template'] = "A*(x + B)^3"
-            cfg['eval_template'] = "({A})*(x + ({B}))**3"
-            cfg['params'] = ['A', 'B']
-            func = "0.001*(x - 20)**3"
-            place_target(func, 40)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.0, 1.5, c_blue)
-            
-        elif level_num == 7:
-            cfg['turret_pos'] = (-25, -10)
-            cfg['display_template'] = "A*sqrt(x + B)"
-            cfg['eval_template'] = "({A})*sqrt(x + ({B}))"
-            cfg['params'] = ['A', 'B']
-            func = "4*sqrt(x)"
-            place_target(func, 40)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 2, 45, 1.5, 3.5, 1.5, c_blue)
-
-        elif level_num == 8:
-            cfg['turret_pos'] = (-25, -5)
-            cfg['display_template'] = "A*x + B*sin(C*x)"
-            cfg['eval_template'] = "({A})*x + ({B})*sin(({C})*x)"
-            cfg['params'] = ['A', 'B', 'C']
-            func = "0.2*x + 3*sin(0.3*x)" # Частота понижена для комфортного прохождения
-            place_target(func, 45)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 4.2, 1.5, c_blue)
-
-        elif level_num == 9:
-            cfg['turret_pos'] = (-25, -10)
-            cfg['display_template'] = "A*abs(x + B) + C*x"
-            cfg['eval_template'] = "({A})*abs(x + ({B})) + ({C})*x"
-            cfg['params'] = ['A', 'B', 'C']
-            func = "-0.5*abs(x - 20) + 0.3*x"
-            place_target(func, 45)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 5, 45, 1.5, 4.2, 1.5, c_blue)
-
-        elif level_num == 10:
-            cfg['turret_pos'] = (-25, 0)
-            cfg['display_template'] = "A*sin(B*x)*e^(C*x)"
-            cfg['eval_template'] = "({A})*sin(({B})*x)*e**(({C})*x)"
-            cfg['params'] = ['A', 'B', 'C']
-            func = "3*sin(0.25*x)*e**(0.03*x)" # Сглажено, чтобы нормали не сходили с ума
-            place_target(func, 45)
-            cfg['obstacles'] = LevelManager.generate_tunnel(func, cfg['turret_pos'], cfg['x_dir'], 4, 45, 1.5, 4.5, 1.5, c_blue)
-            
-        return cfg
-
-    @staticmethod
-    def get_standard_level(level_num):
-        c_black = (40, 40, 40) 
-        c_blue = (50, 80, 180)
-        
-        cfg = {
-            'type': 'standard', 'turret_pos': (-20, -10), 'x_dir': 1,
-            'max_angle': None, 'targets': [], 'string_targets': [], 'obstacles': []
-        }
-        
-        if level_num == 1:
-            cfg['targets'] = [{'pos': (15, 8), 'radius': 1.0, 'hit': False}]
-            
-        elif level_num == 2:
-            cfg['turret_pos'] = (-28, 14)
-            cfg['targets'] = [
-                {'pos': (10, 10), 'radius': 1.0, 'hit': False},
-                {'pos': (25, -2), 'radius': 1.0, 'hit': False},
-                {'pos': (15, -12), 'radius': 1.0, 'hit': False},
-                {'pos': (-10, -5), 'radius': 1.0, 'hit': False},
-                {'pos': (0, 5), 'radius': 1.0, 'hit': False}
-            ]
-            
-        elif level_num == 3:
-            cfg['turret_pos'] = (-25, -5)
-            cfg['targets'] = [{'pos': (22, 10), 'radius': 1.0, 'hit': False}]
-            cfg['obstacles'] = [
-                CircleObstacle(-5, 0, 4, c_black, True),
-                CircleObstacle(10, -8, 3.5, c_blue, False),
-                SegmentObstacle(-15, 12, 0, 12, 2.0, c_black, True),
-                SegmentObstacle(8, 2, 8, 15, 1.5, c_blue, False)
-            ]
-            
-        elif level_num == 4:
-            cfg['turret_pos'] = (25, -5) 
-            cfg['x_dir'] = -1 
-            cfg['max_angle'] = 45.0 
-            cfg['string_targets'] = [{'p1': (-25, -10), 'p2': (-25, 10), 'hit': False}]
-            cfg['obstacles'] = [
-                CircleObstacle(10, -5, 4.0, c_blue, False),   
-                CircleObstacle(15, 8, 3.5, c_blue, False),
-                CircleObstacle(-5, 2, 4.5, c_blue, False),
-                CircleObstacle(0, -10, 4.0, c_blue, False),
-                CircleObstacle(-15, -6, 4.0, c_blue, False),
-                CircleObstacle(-10, 12, 4.5, c_blue, False),
-                CircleObstacle(5, 5, 3.5, c_blue, False)
-            ]
-            
-        elif level_num == 5:
-            cfg['turret_pos'] = (-25, -10)
-            cfg['string_targets'] = [
-                {'p1': (-10, -12), 'p2': (-10, -6), 'hit': False},
-                {'p1': (15, 6), 'p2': (15, 12), 'hit': False}
-            ]
-            cfg['obstacles'] = [
-                CircleObstacle(-15, 2, 6.0, c_blue, False),
-                SegmentObstacle(-25, -5, -10, -5, 2.0, c_blue, False),
-                CircleObstacle(0, -12, 6.0, c_blue, False),
-                CircleObstacle(15, -4, 6.0, c_blue, False),
-                SegmentObstacle(-5, 10, 20, 10, 2.0, c_blue, False),
-                CircleObstacle(-10, -8.8, 1.5, c_black, True),
-                CircleObstacle(5, 7.6, 1.5, c_black, True)
-            ]
-            
-        elif level_num == 6:
-            cfg['turret_pos'] = (-28, -15)
-            cfg['string_targets'] = [
-                {'p1': (-18, -17), 'p2': (-18, -11), 'hit': False}, 
-                {'p1': (-8, -4), 'p2': (-8, 2), 'hit': False},      
-                {'p1': (-3, -3), 'p2': (-3, 3), 'hit': False},      
-                {'p1': (7, 4), 'p2': (7, 10), 'hit': False},        
-                {'p1': (17, 12), 'p2': (17, 18), 'hit': False}      
-            ]
-            cfg['obstacles'] = [
-                CircleObstacle(-20, -2, 6.0, c_blue, False),  
-                CircleObstacle(-5, -12, 5.0, c_blue, False),  
-                CircleObstacle(5, 15, 6.0, c_blue, False),    
-                CircleObstacle(18, 2, 6.0, c_blue, False),    
-                SegmentObstacle(-30, -9, -15, -9, 2.0, c_blue, False), 
-                SegmentObstacle(-10, 5, 5, 5, 2.0, c_blue, False),     
-                SegmentObstacle(12, 8, 25, 8, 2.0, c_blue, False),     
-                CircleObstacle(-13, -7.5, 1.5, c_black, True),
-                CircleObstacle(2, 1.1, 1.5, c_black, True),
-                CircleObstacle(12, 13.9, 1.5, c_black, True)
-            ]
-        return cfg
-
-
-# ==========================================
-# MODULE 5: GAME ENGINE
-# ==========================================
 class Game:
     def __init__(self):
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
@@ -480,6 +18,9 @@ class Game:
         self.is_panning = False
         self.pan_start = (0, 0)
         self.pi_mode = False
+        
+        self.rnd_message = ""
+        self.rnd_message_timer = 0
         
         self.setup_menus()
         
@@ -502,11 +43,28 @@ class Game:
     def setup_menus(self):
         center_x = WIDTH // 2 - 200
         self.main_menu_btns = [
-            Button(center_x, 300, 400, 60, "Туториал", "TUTORIAL_MENU"),
-            Button(center_x, 380, 400, 60, "Уровни", "LEVELS_MENU"),
-            Button(center_x, 460, 400, 60, "Выход", "QUIT")
+            Button(center_x, 260, 400, 60, "Туториал", "TUTORIAL_MENU"),
+            Button(center_x, 340, 400, 60, "Уровни", "LEVELS_MENU"),
+            Button(center_x, 420, 400, 60, "Случайный уровень", "RANDOM_MENU"),
+            Button(center_x, 500, 400, 60, "Выход", "QUIT")
         ]
         self.slider = Slider(WIDTH//2 - 200, 600, 400)
+        
+        self.rnd_targets = 1
+        self.rnd_strings = 0
+        self.rnd_black = True
+        self.rnd_blue = True
+        self.rnd_path = True
+        self.rnd_seed_box = MenuTextBox(WIDTH//2 - 150, 500, 300, 50, prefix="Сид: ")
+        
+        self.btn_rnd_targets = Button(WIDTH//2 - 320, 200, 300, 50, f"Мишени: {self.rnd_targets}", "RND_TGTS")
+        self.btn_rnd_strings = Button(WIDTH//2 + 20, 200, 300, 50, f"Струны: {self.rnd_strings}", "RND_STRS")
+        self.btn_rnd_black = Button(WIDTH//2 - 320, 280, 300, 50, "Черные преграды: ВКЛ", "RND_BLK")
+        self.btn_rnd_blue = Button(WIDTH//2 + 20, 280, 300, 50, "Синие преграды: ВКЛ", "RND_BLU")
+        self.btn_rnd_path = Button(WIDTH//2 - 150, 360, 300, 50, "Генератор пути: ВКЛ", "RND_PTH")
+        
+        self.btn_rnd_start = Button(WIDTH//2 - 150, 600, 300, 50, "Создать уровень", "START_RANDOM")
+        self.btn_rnd_back = Button(WIDTH//2 - 150, 670, 300, 50, "Назад", "MAIN_MENU")
         
         def create_grid(cols, count, start_y, action_prefix):
             btns = []
@@ -530,13 +88,16 @@ class Game:
         self.tutorial_menu_btns = create_grid(5, 10, 250, "LOAD_TUTORIAL")
         self.levels_menu_btns = create_grid(3, 6, 250, "LOAD_STANDARD")
 
-    def load_level(self, level_num, is_tutorial):
+    def load_level(self, level_num, is_tutorial, is_random=False):
         self.current_level = level_num
         self.is_tutorial = is_tutorial
+        self.is_random = is_random
         self.cam_x, self.cam_y, self.zoom = 0, 0, 1.0 
         self.turret_angle = 0.0
         
-        if is_tutorial: cfg = LevelManager.get_tutorial_level(level_num)
+        if is_random:
+            cfg = LevelManager.get_random_level(self.rnd_seed_box.text, self.rnd_targets, self.rnd_strings, self.rnd_black, self.rnd_blue, self.rnd_path)
+        elif is_tutorial: cfg = LevelManager.get_tutorial_level(level_num)
         else: cfg = LevelManager.get_standard_level(level_num)
         
         self.turret_pos = cfg['turret_pos']
@@ -558,7 +119,14 @@ class Game:
         else:
             self.textboxes = [AdvancedTextBox(WIDTH // 2 - 250, HEIGHT - 90, 500, 60, prefix="y = ", active=True)]
             
-        self.btn_back = Button(20, 20, 120, 45, "Меню", "LEVELS_MENU" if not is_tutorial else "TUTORIAL_MENU")
+        if is_random:
+            back_action = "RANDOM_MENU"
+        elif is_tutorial:
+            back_action = "TUTORIAL_MENU"
+        else:
+            back_action = "LEVELS_MENU"
+            
+        self.btn_back = Button(20, 20, 120, 45, "Меню", back_action)
         self.btn_pi = Button(160, 20, 60, 45, "\u03C0", "TOGGLE_PI") 
         self.btn_dir = Button(WIDTH - 240, HEIGHT - 85, 220, 50, "Направление: X \u2192", "TOGGLE_DIR")
         if self.x_dir == -1: self.btn_dir.text = "Направление: \u2190 X"
@@ -870,18 +438,50 @@ class Game:
                             if btn.rect.collidepoint(mouse_pos):
                                 if btn.action == "MAIN_MENU": self.state = "MAIN_MENU"
                                 elif btn.action == "LOAD_STANDARD": self.load_level(btn.param, False)
+                    elif self.state == "RANDOM_MENU":
+                        if self.btn_rnd_targets.rect.collidepoint(mouse_pos):
+                            self.rnd_targets = (self.rnd_targets + 1) % 6
+                            self.btn_rnd_targets.text = f"Мишени: {self.rnd_targets}"
+                        elif self.btn_rnd_strings.rect.collidepoint(mouse_pos):
+                            self.rnd_strings = (self.rnd_strings + 1) % 6
+                            self.btn_rnd_strings.text = f"Струны: {self.rnd_strings}"
+                        elif self.btn_rnd_black.rect.collidepoint(mouse_pos):
+                            self.rnd_black = not self.rnd_black
+                            self.btn_rnd_black.text = f"Черные преграды: {'ВКЛ' if self.rnd_black else 'ВЫКЛ'}"
+                        elif self.btn_rnd_blue.rect.collidepoint(mouse_pos):
+                            self.rnd_blue = not self.rnd_blue
+                            self.btn_rnd_blue.text = f"Синие преграды: {'ВКЛ' if self.rnd_blue else 'ВЫКЛ'}"
+                        elif self.btn_rnd_path.rect.collidepoint(mouse_pos):
+                            self.rnd_path = not self.rnd_path
+                            self.btn_rnd_path.text = f"Генератор пути: {'ВКЛ' if self.rnd_path else 'ВЫКЛ'}"
+                        elif self.btn_rnd_start.rect.collidepoint(mouse_pos):
+                            if self.rnd_targets == 0 and self.rnd_strings == 0:
+                                self.rnd_message = "Ошибка: Должна быть хотя бы одна цель!"
+                                self.rnd_message_timer = pygame.time.get_ticks()
+                            else:
+                                self.load_level(None, False, is_random=True)
+                        elif self.btn_rnd_back.rect.collidepoint(mouse_pos):
+                            self.state = "MAIN_MENU"
+                            
+                        self.rnd_seed_box.active = self.rnd_seed_box.rect.collidepoint(mouse_pos)
+
                     elif self.state == "LEVEL":
                         if self.game_status == "WIN_POPUP":
                             btns_to_check = [self.btn_restart, self.btn_win_menu]
                             if self.btn_copy: btns_to_check.append(self.btn_copy)
                             for btn in btns_to_check:
                                 if btn.rect.collidepoint(mouse_pos):
-                                    if btn.action == "RESTART": self.load_level(self.current_level, self.is_tutorial)
-                                    elif btn.action == "MENU_FROM_WIN": self.state = "TUTORIAL_MENU" if self.is_tutorial else "LEVELS_MENU"
+                                    if btn.action == "RESTART": self.load_level(self.current_level, self.is_tutorial, self.is_random)
+                                    elif btn.action == "MENU_FROM_WIN":
+                                        if self.is_random: self.state = "RANDOM_MENU"
+                                        elif self.is_tutorial: self.state = "TUTORIAL_MENU"
+                                        else: self.state = "LEVELS_MENU"
                                     elif btn.action == "COPY_FUNC": pygame.scrap.put_text(self.last_function)
                         else:
                             if self.btn_back.rect.collidepoint(mouse_pos): 
-                                self.state = "TUTORIAL_MENU" if self.is_tutorial else "LEVELS_MENU"
+                                if self.is_random: self.state = "RANDOM_MENU"
+                                elif self.is_tutorial: self.state = "TUTORIAL_MENU"
+                                else: self.state = "LEVELS_MENU"
                             if self.btn_pi.rect.collidepoint(mouse_pos): self.pi_mode = not self.pi_mode
                             if self.btn_dir.rect.collidepoint(mouse_pos):
                                 self.x_dir *= -1
@@ -893,6 +493,9 @@ class Game:
                                     tb.active = True
 
                 if self.state == "MAIN_MENU": self.slider.handle_event(event)
+                
+                if self.state == "RANDOM_MENU":
+                    self.rnd_seed_box.handle_event(event)
                 
                 if self.state == "LEVEL" and self.game_status in ["INPUT", "ERROR"]:
                     if event.type == pygame.KEYDOWN:
@@ -945,6 +548,24 @@ class Game:
                 self.screen.blit(title_surf, title_surf.get_rect(center=(WIDTH // 2, 150)))
                 for btn in self.levels_menu_btns:
                     btn.update(mouse_pos); btn.draw(self.screen)
+
+            elif self.state == "RANDOM_MENU":
+                title_surf = title_font.render("Настройки случайного уровня", True, TEXT_COLOR)
+                self.screen.blit(title_surf, title_surf.get_rect(center=(WIDTH // 2, 100)))
+                
+                self.btn_rnd_targets.update(mouse_pos); self.btn_rnd_targets.draw(self.screen)
+                self.btn_rnd_strings.update(mouse_pos); self.btn_rnd_strings.draw(self.screen)
+                self.btn_rnd_black.update(mouse_pos); self.btn_rnd_black.draw(self.screen)
+                self.btn_rnd_blue.update(mouse_pos); self.btn_rnd_blue.draw(self.screen)
+                self.btn_rnd_path.update(mouse_pos); self.btn_rnd_path.draw(self.screen)
+                
+                self.rnd_seed_box.draw(self.screen, dt)
+                self.btn_rnd_start.update(mouse_pos); self.btn_rnd_start.draw(self.screen)
+                self.btn_rnd_back.update(mouse_pos); self.btn_rnd_back.draw(self.screen)
+                
+                if self.rnd_message and pygame.time.get_ticks() - self.rnd_message_timer < 3000:
+                    msg_surf = ui_font.render(self.rnd_message, True, (200, 40, 40))
+                    self.screen.blit(msg_surf, msg_surf.get_rect(center=(WIDTH // 2, 570)))
 
             elif self.state == "LEVEL":
                 if self.ghost_points:
